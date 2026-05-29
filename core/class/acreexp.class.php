@@ -1,10 +1,15 @@
 <?php
 
+// Classe principale du plugin : elle fait le lien entre Jeedom, la centrale SPC, MQTT et les scripts Python.
 class acreexp extends eqLogic {
     const PLUGIN_ID = 'acreexp';
     const SINGLE_CONTROLLER_KEY = 'spc';
     const SINGLE_CONTROLLER_NAME = 'Centrale SPC';
 
+    // Jeedom chiffre ces champs en base : ils contiennent les secrets saisis dans la configuration du plugin.
+    public static $_encryptConfigKey = array('spc_pin', 'mqtt_pass');
+
+    // Chemins locaux du plugin et fichiers PID utilisés pour suivre les processus Python lancés en arrière-plan.
     private static function pluginDir() {
         return realpath(dirname(__FILE__) . '/../../');
     }
@@ -21,6 +26,7 @@ class acreexp extends eqLogic {
         return self::runtimeDir() . '/' . $_name . '.pid';
     }
 
+    // Normalise les noms de catégories venant de la centrale ou de MQTT pour toujours manipuler les mêmes clés internes.
     public static function normalizeType($_type) {
         $type = strtolower(trim((string) $_type));
         $map = array(
@@ -44,6 +50,7 @@ class acreexp extends eqLogic {
         return isset($map[$type]) ? $map[$type] : '';
     }
 
+    // Transforme un nom libre en identifiant stable utilisable dans les logicalId Jeedom, chemins et topics MQTT.
     public static function cleanKey($_value, $_fallback = 'value') {
         $value = trim((string) $_value);
         if ($value === '') {
@@ -65,6 +72,7 @@ class acreexp extends eqLogic {
         return substr($value, 0, 80);
     }
 
+    // Nettoie un morceau de topic MQTT pour éviter les caractères interdits comme /, + ou #.
     private static function safeMqttTopicLevel($_value, $_fallback = 'value') {
         $value = trim((string) $_value);
         $value = preg_replace('/\s*[:：]\s*$/u', '', $value);
@@ -109,6 +117,7 @@ class acreexp extends eqLogic {
         return ($topic === '') ? $_fallback : substr($topic, 0, 120);
     }
 
+    // Prépare l'adresse web de la centrale : ajoute http:// si besoin et refuse les URL non HTTP/HTTPS.
     private static function normalizeUrl($_url) {
         $url = trim((string) $_url);
         if ($url === '') {
@@ -144,17 +153,21 @@ class acreexp extends eqLogic {
         return self::controllerLogicalId(self::SINGLE_CONTROLLER_KEY);
     }
 
+    // Liste les options stockées globalement dans la configuration du plugin plutôt que sur un équipement.
     private static function globalConfigKeys() {
         $keys = array(
             'spc_host' => true,
             'spc_user' => true,
             'spc_pin' => true,
             'spc_language' => true,
+            'spc_verify_ssl' => true,
             'mqtt_base_topic' => true,
+            'mqtt_tls' => true,
             'watchdog_refresh_interval' => true,
             'watchdog_controller_refresh_interval' => true,
             'watchdog_slow_refresh_interval' => true,
             'auto_add_commands' => true,
+            'mqtt_connect_retries' => true,
         );
         foreach (array('zones', 'secteurs', 'doors', 'outputs', 'controller') as $type) {
             $keys['info_' . $type] = true;
@@ -171,6 +184,7 @@ class acreexp extends eqLogic {
         return isset($keys[$_key]);
     }
 
+    // Lit une configuration en respectant la transition ancien format équipement -> configuration globale.
     private static function configValue($_key, $_default = '', $_controller = null) {
         if (self::isGlobalConfigKey($_key)) {
             return config::byKey($_key, self::PLUGIN_ID, $_default);
@@ -184,6 +198,7 @@ class acreexp extends eqLogic {
         return config::byKey($_key, self::PLUGIN_ID, $_default);
     }
 
+    // Convertit les champs de filtres saisis par l'utilisateur en liste de clés comparables.
     private static function configList($_key, $_controller = null) {
         $raw = (string) self::configValue($_key, '', $_controller);
         if (trim($raw) === '') {
@@ -240,12 +255,15 @@ class acreexp extends eqLogic {
         return max($_min, min($_max, $value));
     }
 
+    // Récupère la configuration MQTT : soit celle du plugin, soit celle du plugin MQTT Manager si l'option est cochée.
     public static function getMqttConfig($_controller = null) {
         $config = array(
             'host' => trim((string) config::byKey('mqtt_host', self::PLUGIN_ID, '127.0.0.1')),
             'port' => self::clampInt(config::byKey('mqtt_port', self::PLUGIN_ID, '1883'), 1883, 1, 65535),
             'user' => (string) config::byKey('mqtt_user', self::PLUGIN_ID, ''),
             'pass' => (string) config::byKey('mqtt_pass', self::PLUGIN_ID, ''),
+            'tls' => config::byKey('mqtt_tls', self::PLUGIN_ID, 0) == 1,
+            'connect_retries' => self::clampInt(config::byKey('mqtt_connect_retries', self::PLUGIN_ID, 15), 15, 1, 120),
         );
 
         if (config::byKey('use_mqtt_manager', self::PLUGIN_ID, 0) != 1) {
@@ -279,6 +297,7 @@ class acreexp extends eqLogic {
         return $config;
     }
 
+    // Indique si Jeedom a le droit d'envoyer des commandes vers cette catégorie de la centrale.
     public static function isControlEnabled($_type, $_controller = null) {
         $type = self::normalizeType($_type);
         if (!in_array($type, array('zones', 'secteurs', 'doors', 'outputs'))) {
@@ -302,6 +321,7 @@ class acreexp extends eqLogic {
         return self::normalizeTopic(config::byKey('mqtt_base_topic', self::PLUGIN_ID, 'acre_spc'), 'acre_spc');
     }
 
+    // Produit la clé technique de la centrale, utilisée pour les dossiers runtime et les logicalId enfants.
     public static function controllerKey($_controller) {
         if (is_object($_controller) && self::isController($_controller)) {
             return self::SINGLE_CONTROLLER_KEY;
@@ -334,6 +354,7 @@ class acreexp extends eqLogic {
         return $rawType === 'centrale' || strpos((string) $_eqLogic->getLogicalId(), 'acreexp_centrale_') === 0;
     }
 
+    // Crée ou récupère l'équipement Jeedom représentant la centrale unique configurée dans le plugin.
     public static function ensureDefaultController() {
         $controller = null;
         $fallbackController = null;
@@ -379,6 +400,7 @@ class acreexp extends eqLogic {
         return $controller;
     }
 
+    // Récupère les anciennes valeurs stockées sur l'équipement centrale et les migre vers la configuration globale.
     private static function migrateControllerConfigToGlobal($_controller) {
         if (!is_object($_controller)) {
             return;
@@ -394,6 +416,7 @@ class acreexp extends eqLogic {
         }
     }
 
+    // Retourne la centrale gérée par le plugin ; la structure garde une liste pour rester extensible.
     public static function getControllers($_onlyEnabled = false) {
         $controller = self::ensureDefaultController();
         $controllers = array();
@@ -431,6 +454,7 @@ class acreexp extends eqLogic {
         return self::ensureDefaultController();
     }
 
+    // Prépare le dossier runtime de la centrale : config générée, cache session et cookies SPC.
     private static function controllerDataDir($_controller) {
         $dir = self::pluginDir() . '/data/controllers/' . self::controllerKey($_controller);
         if (!file_exists($dir)) {
@@ -464,6 +488,7 @@ class acreexp extends eqLogic {
         return self::PLUGIN_ID . '_' . $key . '_' . self::cleanKey($_suffix, 'watchdog');
     }
 
+    // Génère le fichier config.yml lu par les scripts Python. Il contient l'adresse SPC, l'utilisateur, le PIN encodé, MQTT et l'URL callback Jeedom.
     public static function generateConfig($_controller = null) {
         if (!is_object($_controller)) {
             foreach (self::getControllers(true) as $controller) {
@@ -492,14 +517,17 @@ class acreexp extends eqLogic {
         $callback = network::getNetworkAccess('internal') . '/plugins/acreexp/core/php/jeeAcreexp.php';
         $controllerKey = self::controllerKey($_controller);
 
+        // Bloc spc : informations de connexion à la centrale, issues de l'onglet Configuration du plugin.
         $yaml = "spc:\n";
         $yaml .= "  host: " . self::yamlScalar($spcHost) . "\n";
         $yaml .= "  user: " . self::yamlScalar(self::configValue('spc_user', '', $_controller)) . "\n";
         $yaml .= "  pin_b64: " . self::yamlScalar(base64_encode((string) self::configValue('spc_pin', '', $_controller))) . "\n";
         $yaml .= "  language: " . self::clampInt(self::configValue('spc_language', 253, $_controller), 253, 0, 999) . "\n";
+        $yaml .= "  verify_ssl: " . self::yamlBool(self::configValue('spc_verify_ssl', 0, $_controller), false) . "\n";
         $yaml .= "  session_cache_dir: " . self::yamlScalar($stateDir) . "\n";
         $yaml .= "  min_login_interval_sec: 60\n\n";
 
+        // Bloc mqtt : broker utilisé par le watchdog pour publier les états et écouter les commandes.
         $yaml .= "mqtt:\n";
         $yaml .= "  host: " . self::yamlScalar($mqttConfig['host']) . "\n";
         $yaml .= "  port: " . (int) $mqttConfig['port'] . "\n";
@@ -508,12 +536,16 @@ class acreexp extends eqLogic {
         $yaml .= "  base_topic: " . self::yamlScalar($baseTopic) . "\n";
         $yaml .= "  client_id: " . self::yamlScalar('acre-exp-jeedom-' . $controllerKey) . "\n";
         $yaml .= "  qos: 0\n";
-        $yaml .= "  retain: true\n\n";
+        $yaml .= "  retain: true\n";
+        $yaml .= "  tls: " . ($mqttConfig['tls'] ? 'true' : 'false') . "\n";
+        $yaml .= "  connect_retries: " . (int) $mqttConfig['connect_retries'] . "\n\n";
 
+        // Bloc jeedom : URL de rappel appelée par le watchdog lorsqu'un message MQTT doit mettre à jour Jeedom.
         $yaml .= "jeedom:\n";
         $yaml .= "  callback: " . self::yamlScalar($callback) . "\n";
         $yaml .= "  apikey: " . self::yamlScalar(jeedom::getApiKey(self::PLUGIN_ID)) . "\n\n";
 
+        // Bloc watchdog : fréquence de scan, création automatique des commandes, filtres et contrôles autorisés.
         $yaml .= "watchdog:\n";
         $yaml .= "  refresh_interval: " . str_replace(',', '.', (string) $refresh) . "\n";
         $yaml .= "  slow_refresh_interval: " . (int) $slowRefresh . "\n";
@@ -536,7 +568,7 @@ class acreexp extends eqLogic {
         if (file_put_contents($configFile, $yaml, LOCK_EX) === false) {
             throw new Exception(__('Impossible d’écrire la configuration runtime acreexp', __FILE__));
         }
-        @chmod($configFile, 0640);
+        @chmod($configFile, 0600);
 
         log::add(self::PLUGIN_ID, 'debug', 'Configuration runtime générée pour ' . $_controller->getName());
     }
@@ -584,8 +616,10 @@ class acreexp extends eqLogic {
         return array_unique($pids);
     }
 
+    // Lance un script Python en arrière-plan et enregistre son PID pour pouvoir l'arrêter proprement ensuite.
     private static function startProcess($_name, $_cmd, $_logPath) {
-        $shellCmd = 'nohup ' . $_cmd . ' >> ' . escapeshellarg($_logPath) . ' 2>&1 & echo $!';
+        $launcher = file_exists('/usr/bin/setsid') ? '/usr/bin/setsid ' : '';
+        $shellCmd = 'nohup ' . $launcher . $_cmd . ' </dev/null >> ' . escapeshellarg($_logPath) . ' 2>&1 & echo $!';
         $output = array();
         $returnCode = 0;
         exec('/bin/sh -c ' . escapeshellarg($shellCmd), $output, $returnCode);
@@ -597,9 +631,12 @@ class acreexp extends eqLogic {
 
         file_put_contents(self::pidFile($_name), (string) $pid, LOCK_EX);
         @chmod(self::pidFile($_name), 0640);
+        @chown(self::pidFile($_name), 'www-data');
+        @chgrp(self::pidFile($_name), 'www-data');
         log::add(self::PLUGIN_ID, 'debug', 'Processus ' . $_name . ' démarré pid=' . $pid);
     }
 
+    // Vérifie que les champs obligatoires sont présents avant de lancer un scan ou le démon.
     private static function controllerLaunchable($_controller) {
         if (!is_object($_controller)) {
             return false;
@@ -610,13 +647,36 @@ class acreexp extends eqLogic {
     }
 
     private static function controllerProcessState($_controller) {
-        $watchdogOk = self::pidIsRunning(self::readPid(self::processName($_controller, 'watchdog')), 'acre_exp_watchdog.py');
+        $pids = array();
+        $pid = self::readPid(self::processName($_controller, 'watchdog'));
+        if ($pid > 0) {
+            $pids[] = $pid;
+        }
+        $configFile = self::controllerConfigFile($_controller);
+        if (file_exists($configFile)) {
+            $pids = array_merge($pids, self::findPidsByNeedle($configFile));
+        }
+        $watchdogOk = false;
+        foreach (array_unique($pids) as $candidatePid) {
+            if (self::pidIsRunning($candidatePid, 'acre_exp_watchdog.py')) {
+                $watchdogOk = true;
+                if ($pid !== (int) $candidatePid) {
+                    $pidFile = self::pidFile(self::processName($_controller, 'watchdog'));
+                    file_put_contents($pidFile, (string) (int) $candidatePid, LOCK_EX);
+                    @chmod($pidFile, 0640);
+                    @chown($pidFile, 'www-data');
+                    @chgrp($pidFile, 'www-data');
+                }
+                break;
+            }
+        }
         return array(
             'watchdog' => $watchdogOk,
             'ok' => $watchdogOk,
         );
     }
 
+    // Méthode attendue par Jeedom pour afficher l'état du démon dans la page de santé du plugin.
     public static function deamon_info() {
         $return = array();
         $return['log'] = self::PLUGIN_ID;
@@ -660,6 +720,7 @@ class acreexp extends eqLogic {
         return $return;
     }
 
+    // Démarre la supervision : génère la config, fait un scan initial puis lance le watchdog Python.
     public static function startController($_controller, $_debug = false) {
         if (!is_object($_controller)) {
             throw new Exception(__('Centrale introuvable', __FILE__));
@@ -668,6 +729,7 @@ class acreexp extends eqLogic {
             throw new Exception(__('Adresse, utilisateur et PIN SPC sont obligatoires pour ', __FILE__) . $_controller->getName());
         }
         self::stopController($_controller);
+        // Avant le scan, on régénère la config runtime pour utiliser les derniers identifiants et filtres saisis dans Jeedom.
         self::generateConfig($_controller);
 
         $pluginDir = self::pluginDir();
@@ -741,6 +803,7 @@ class acreexp extends eqLogic {
         }
     }
 
+    // Arrête les processus liés à une centrale, y compris les anciens listeners hérités si présents.
     public static function stopController($_controller) {
         if (!is_object($_controller)) {
             return;
@@ -826,6 +889,7 @@ class acreexp extends eqLogic {
         @rmdir($_dir);
     }
 
+    // Reset complet demandé par l'interface : arrêt démon, suppression équipements Jeedom et fichiers runtime.
     public static function resetPluginData() {
         log::add(self::PLUGIN_ID, 'warning', 'Reset complet acreexp demandé : arrêt démons, suppression équipements et runtime');
         self::deamon_stop();
@@ -854,6 +918,7 @@ class acreexp extends eqLogic {
         return array('removed_equipments' => $removed);
     }
 
+    // Contrôle que l'environnement Python et les modules nécessaires sont installés.
     public static function dependancy_info() {
         $return = array();
         $return['log'] = self::PLUGIN_ID . '_update';
@@ -885,7 +950,7 @@ class acreexp extends eqLogic {
             $missing[] = 'watchdog absent';
         }
         if (!file_exists($command)) {
-            $missing[] = 'script commande absent';
+            $missing[] = 'script commande de secours absent';
         }
         if (!file_exists($requirements)) {
             $missing[] = 'requirements absent';
@@ -898,6 +963,7 @@ class acreexp extends eqLogic {
         return $return;
     }
 
+    // Lance le script d'installation des dépendances fourni avec le plugin.
     public static function dependancy_install() {
         log::remove(self::PLUGIN_ID . '_update');
         $script = realpath(dirname(__FILE__) . '/../../resources/install.sh');
@@ -960,10 +1026,13 @@ class acreexp extends eqLogic {
         );
     }
 
-    private static function configureInfoCommand($_cmd, $_type, $_field, $_payload = null) {
+    // Choisit le type Jeedom d'une commande info selon la donnée reçue : binaire, numérique ou texte.
+    private static function configureInfoCommand($_cmd, $_type, $_field, $_payload = null, $_isNew = false) {
         $_cmd->setType('info');
-        $_cmd->setIsVisible(1);
-        $_cmd->setIsHistorized(0);
+        if ($_isNew) {
+            $_cmd->setIsVisible(1);
+            $_cmd->setIsHistorized(0);
+        }
 
         $field = strtolower((string) $_field);
         $type = self::normalizeType($_type);
@@ -984,7 +1053,7 @@ class acreexp extends eqLogic {
 
         if (($type === 'zones' && $field === 'state') || ($type === 'outputs' && $field === 'state') || ($type === 'doors' && $field === 'drs')) {
             $_cmd->setSubType('binary');
-            if ($type === 'zones') {
+            if ($_isNew && $type === 'zones') {
                 $_cmd->setTemplate('dashboard', 'window');
                 $_cmd->setTemplate('mobile', 'window');
             }
@@ -1066,6 +1135,7 @@ class acreexp extends eqLogic {
         return ($value === '') ? $_fallback : $value;
     }
 
+    // Retrouve une commande info existante, même si une ancienne version utilisait le nom au lieu du logicalId.
     private static function findInfoCommand($_eqLogic, $_logicalId, $_name) {
         if (!is_object($_eqLogic)) {
             return null;
@@ -1129,6 +1199,7 @@ class acreexp extends eqLogic {
         return false;
     }
 
+    // Nettoie les commandes info doublonnées après synchronisation pour garder un équipement lisible.
     public static function cleanupDuplicates() {
         $removed = 0;
         foreach (eqLogic::byType(self::PLUGIN_ID) as $eqLogic) {
@@ -1192,6 +1263,7 @@ class acreexp extends eqLogic {
         return $removed;
     }
 
+    // Supprime les équipements en double en conservant celui qui correspond le mieux à l'inventaire attendu.
     private static function cleanupDuplicateEquipments($_expected = array()) {
         $groups = array();
         try {
@@ -1348,6 +1420,7 @@ class acreexp extends eqLogic {
         return null;
     }
 
+    // Analyse un topic MQTT pour savoir quel équipement Jeedom et quelle commande info il doit mettre à jour.
     private static function parseMqttTopic($_topic, $_ignoreInfoDisabled = false) {
         $topic = trim((string) $_topic);
         if ($topic === '' || strlen($topic) > 512) {
@@ -1473,6 +1546,7 @@ class acreexp extends eqLogic {
         }
     }
 
+    // Point central de réception MQTT : crée l'équipement/commande si autorisé puis pousse la valeur dans Jeedom.
     public static function handleMqttMessage($_topic, $_payload, $_allowCreate = false, $_allowCommandCreate = null, $_ignoreInfoDisabled = false) {
         $result = array(
             'equipmentCreated' => false,
@@ -1544,17 +1618,19 @@ class acreexp extends eqLogic {
                 $cmd->setLogicalId($fieldKey);
                 $saveCmd = true;
             }
-            if ($cmd->getName() !== $displayName && !self::commandFieldUsed($eqLogic, 'name', $displayName, $cmd->getId())) {
+            if (trim((string) $cmd->getName()) === '') {
                 $cmd->setName($displayName);
                 $saveCmd = true;
             }
         }
 
-        $subType = self::configureInfoCommand($cmd, $parsed['type'], $fieldKey, $_payload);
-        $order = self::infoCommandOrder($parsed['type'], $fieldKey);
-        if (method_exists($cmd, 'setOrder') && method_exists($cmd, 'getOrder') && (int) $cmd->getOrder() !== $order) {
-            $cmd->setOrder($order);
-            $saveCmd = true;
+        $subType = self::configureInfoCommand($cmd, $parsed['type'], $fieldKey, $_payload, !empty($result['infoCommandCreated']));
+        if (!empty($result['infoCommandCreated'])) {
+            $order = self::infoCommandOrder($parsed['type'], $fieldKey);
+            if (method_exists($cmd, 'setOrder') && method_exists($cmd, 'getOrder') && (int) $cmd->getOrder() !== $order) {
+                $cmd->setOrder($order);
+                $saveCmd = true;
+            }
         }
         if ($saveCmd || $previousType !== 'info' || $previousSubType !== $subType || $previousUnite !== $cmd->getUnite()) {
             $cmd->save();
@@ -1570,6 +1646,7 @@ class acreexp extends eqLogic {
         return $result;
     }
 
+    // Après un scan complet, supprime les équipements ou commandes qui ne sont plus présents côté centrale.
     private static function pruneMissingFromSync($_expected, $_controller = null) {
         if (!is_array($_expected) || count($_expected) === 0) {
             log::add(self::PLUGIN_ID, 'warning', 'Synchronisation acreexp sans inventaire exploitable : aucune suppression effectuée');
@@ -1741,8 +1818,21 @@ class acreexp extends eqLogic {
         if (!is_object($eqLogic)) {
             return 0;
         }
-        $labels = self::areaActionLabelsFromData($_area);
         $changed = false;
+        $actions = (isset($_area['actions']) && is_array($_area['actions'])) ? $_area['actions'] : array();
+        $available = array('mes', 'mhs');
+        if (isset($actions['partset_a']) || isset($actions['partseta']) || isset($actions['nuit'])) {
+            $available[] = 'partset_a';
+        }
+        if (isset($actions['partset_b']) || isset($actions['partsetb']) || isset($actions['partb'])) {
+            $available[] = 'partset_b';
+        }
+        $availableText = implode(',', array_unique($available));
+        if ($eqLogic->getConfiguration('acre_available_actions', '') !== $availableText) {
+            $eqLogic->setConfiguration('acre_available_actions', $availableText);
+            $changed = true;
+        }
+        $labels = self::areaActionLabelsFromData($_area);
         foreach ($labels as $key => $label) {
             $configKey = 'acre_label_' . $key;
             if ($eqLogic->getConfiguration($configKey, '') !== $label) {
@@ -1756,6 +1846,7 @@ class acreexp extends eqLogic {
         return self::createDefaultCommands($eqLogic, 'secteurs', $id);
     }
 
+    // Synchronise Jeedom depuis un scan direct de la centrale via acre_exp_status.py, puis crée/nettoie équipements et commandes.
     public static function syncFromStatus($_controller = null) {
         if (!is_object($_controller)) {
             $summary = self::emptySyncStats(false);
@@ -1781,6 +1872,7 @@ class acreexp extends eqLogic {
             throw new Exception(__('Dépendances Python non installées', __FILE__));
         }
 
+        // Exécute le script Python qui se connecte à la centrale et renvoie l'inventaire complet en JSON.
         $cmd = escapeshellarg($python) . ' ' . escapeshellarg($statusScript) . ' -c ' . escapeshellarg($configFile);
         $output = array();
         $returnCode = 0;
@@ -1895,13 +1987,14 @@ class acreexp extends eqLogic {
         return $stats;
     }
 
+    // Décrit les commandes action que Jeedom peut créer selon le type d'équipement et les droits configurés.
     private static function actionDefinitions($_type, $_eqLogic = null) {
         $type = self::normalizeType($_type);
         $partA = __('MES Partiel A', __FILE__);
         $partB = __('MES Partiel B', __FILE__);
         if (is_object($_eqLogic)) {
-            $partA = self::actionDisplayLabel($_eqLogic->getConfiguration('acre_label_partset_a', $partA), $partA);
-            $partB = self::actionDisplayLabel($_eqLogic->getConfiguration('acre_label_partset_b', $partB), $partB);
+            $partA = self::actionDisplayLabel($_eqLogic->getConfiguration('acre_custom_label_partset_a', $_eqLogic->getConfiguration('acre_label_partset_a', $partA)), $partA);
+            $partB = self::actionDisplayLabel($_eqLogic->getConfiguration('acre_custom_label_partset_b', $_eqLogic->getConfiguration('acre_label_partset_b', $partB)), $partB);
         }
         $definitions = array(
             'secteurs' => array(
@@ -1929,6 +2022,19 @@ class acreexp extends eqLogic {
                 array('name' => __('Restaurer', __FILE__), 'payload' => 'restore', 'order' => 15),
             ),
         );
+        if ($type === 'secteurs' && is_object($_eqLogic)) {
+            $availableRaw = trim((string) $_eqLogic->getConfiguration('acre_available_actions', ''));
+            if ($availableRaw !== '') {
+                $available = array_flip(array_filter(array_map('trim', explode(',', $availableRaw))));
+                $filtered = array();
+                foreach ($definitions['secteurs'] as $definition) {
+                    if (isset($available[$definition['payload']])) {
+                        $filtered[] = $definition;
+                    }
+                }
+                $definitions['secteurs'] = $filtered;
+            }
+        }
         return isset($definitions[$type]) ? $definitions[$type] : array();
     }
 
@@ -1940,12 +2046,30 @@ class acreexp extends eqLogic {
         return $actions;
     }
 
+    // Crée les commandes action autorisées sur un équipement, par exemple MES/MHS pour un secteur.
     private static function createDefaultCommands($_eqLogic, $_type, $_id) {
         $controller = self::getControllerForEqLogic($_eqLogic);
         if (!self::isControlEnabled($_type, $controller)) {
             return 0;
         }
         $created = 0;
+        $allowedPayloads = array();
+        foreach (self::actionDefinitions($_type, $_eqLogic) as $definition) {
+            $allowedPayloads[self::normalizeActionPayload($definition['payload'])] = true;
+        }
+        $knownPayloads = array();
+        foreach (self::actionDefinitions($_type) as $definition) {
+            $knownPayloads[self::normalizeActionPayload($definition['payload'])] = true;
+        }
+        foreach ($_eqLogic->getCmd() as $cmd) {
+            if (!is_object($cmd) || $cmd->getType() !== 'action') {
+                continue;
+            }
+            $payload = self::normalizeActionPayload($cmd->getConfiguration('payload', substr((string) $cmd->getLogicalId(), 0, 4) === 'set_' ? substr((string) $cmd->getLogicalId(), 4) : ''));
+            if (isset($knownPayloads[$payload]) && !isset($allowedPayloads[$payload])) {
+                try { $cmd->remove(); } catch (Exception $e) { log::add(self::PLUGIN_ID, 'warning', 'Impossible de supprimer commande indisponible #' . $cmd->getId() . ' : ' . $e->getMessage()); }
+            }
+        }
         foreach (self::actionDefinitions($_type, $_eqLogic) as $definition) {
             $created += self::addAction($_eqLogic, $definition);
         }
@@ -2029,6 +2153,7 @@ class acreexp extends eqLogic {
         return $created;
     }
 
+    // Accepte plusieurs libellés humains ou anciens payloads et les ramène vers le nom d'action attendu par le script Python.
     public static function normalizeActionPayload($_payload) {
         $payload = self::cleanKey($_payload);
         $aliases = array(
@@ -2090,6 +2215,7 @@ class acreexp extends eqLogic {
         return false;
     }
 
+    // Hook Jeedom avant sauvegarde : impose les valeurs techniques indispensables selon le type d'équipement.
     public function preSave() {
         $rawType = strtolower(trim((string) $this->getConfiguration('acre_type', '')));
         $type = self::normalizeType($rawType);
@@ -2111,6 +2237,14 @@ class acreexp extends eqLogic {
 
         if ($this->getConfiguration('acre_controller', '') === '') {
             $this->setConfiguration('acre_controller', self::singleControllerLogicalId());
+        }
+    }
+
+    // Hook Jeedom après sauvegarde : recrée les actions de secteur si leurs libellés ont changé.
+    public function postSave() {
+        $type = self::normalizeType($this->getConfiguration('acre_type', ''));
+        if ($type === 'secteurs') {
+            self::createDefaultCommands($this, 'secteurs', $this->getConfiguration('acre_id', ''));
         }
     }
 
@@ -2140,6 +2274,7 @@ class acreexp extends eqLogic {
         return $counts;
     }
 
+    // Alimente la page Santé de Jeedom avec l'état de connexion et le nombre d'équipements découverts.
     public static function health() {
         $rows = array();
         $controllers = self::getControllers(false);
@@ -2170,9 +2305,239 @@ class acreexp extends eqLogic {
         }
         return $rows;
     }
+
+    public static function controllerDaemonRunning($_controller) {
+        if (!is_object($_controller)) {
+            return false;
+        }
+        $state = self::controllerProcessState($_controller);
+        return !empty($state['ok']);
+    }
+
+    private static function mqttEncodeRemainingLength($_length) {
+        $length = (int) $_length;
+        if ($length < 0) {
+            throw new Exception(__('Longueur MQTT invalide', __FILE__));
+        }
+        $encoded = '';
+        do {
+            $digit = $length % 128;
+            $length = intdiv($length, 128);
+            if ($length > 0) {
+                $digit = $digit | 128;
+            }
+            $encoded .= chr($digit);
+        } while ($length > 0);
+        return $encoded;
+    }
+
+    private static function mqttString($_value) {
+        $value = (string) $_value;
+        return pack('n', strlen($value)) . $value;
+    }
+
+    private static function mqttWrite($_socket, $_data) {
+        $offset = 0;
+        $length = strlen($_data);
+        while ($offset < $length) {
+            $written = @fwrite($_socket, substr($_data, $offset));
+            if ($written === false || $written === 0) {
+                throw new Exception(__('Écriture MQTT impossible', __FILE__));
+            }
+            $offset += $written;
+        }
+    }
+
+    private static function mqttRead($_socket, $_length) {
+        $data = '';
+        while (strlen($data) < $_length) {
+            $chunk = @fread($_socket, $_length - strlen($data));
+            if ($chunk === false || $chunk === '') {
+                $meta = @stream_get_meta_data($_socket);
+                if (is_array($meta) && !empty($meta['timed_out'])) {
+                    throw new Exception(__('Timeout lecture MQTT', __FILE__));
+                }
+                throw new Exception(__('Lecture MQTT impossible', __FILE__));
+            }
+            $data .= $chunk;
+        }
+        return $data;
+    }
+
+    private static function mqttConnackError($_code) {
+        $messages = array(
+            1 => __('protocole MQTT refusé', __FILE__),
+            2 => __('identifiant client MQTT refusé', __FILE__),
+            3 => __('broker MQTT indisponible', __FILE__),
+            4 => __('identifiants MQTT invalides', __FILE__),
+            5 => __('connexion MQTT non autorisée', __FILE__),
+        );
+        return isset($messages[$_code]) ? $messages[$_code] : __('erreur MQTT inconnue', __FILE__) . ' ' . (int) $_code;
+    }
+
+    private static function mqttConnectionConfig($_controller) {
+        $config = self::getMqttConfig($_controller);
+        $host = trim((string) $config['host']);
+        $port = isset($config['port']) ? (int) $config['port'] : 1883;
+        $tls = !empty($config['tls']);
+
+        if (preg_match('#^[a-z][a-z0-9+.-]*://#i', $host)) {
+            $parts = parse_url($host);
+            if (is_array($parts) && !empty($parts['host'])) {
+                $scheme = strtolower((string) $parts['scheme']);
+                $host = $parts['host'];
+                if (isset($parts['port'])) {
+                    $port = (int) $parts['port'];
+                }
+                if (in_array($scheme, array('mqtts', 'ssl', 'tls', 'mqtt+ssl', 'mqtt+tls'))) {
+                    $tls = true;
+                }
+            }
+        } elseif (preg_match('/^([^:\[\]]+):(\d+)$/', $host, $matches)) {
+            $host = $matches[1];
+            $port = (int) $matches[2];
+        }
+
+        if ($host === '') {
+            throw new Exception(__('Broker MQTT non configuré', __FILE__));
+        }
+        return array(
+            'host' => $host,
+            'port' => self::clampInt($port, 1883, 1, 65535),
+            'user' => (string) $config['user'],
+            'pass' => (string) $config['pass'],
+            'tls' => $tls,
+        );
+    }
+
+    // Publie directement en MQTT 3.1.1/QoS0 sans lancer de processus externe ni écrire de fichier runtime.
+    private static function publishMqttDirect($_topic, $_payload, $_controller = null) {
+        $config = self::mqttConnectionConfig($_controller);
+        $socketHost = $config['host'];
+        if (strpos($socketHost, ':') !== false && substr($socketHost, 0, 1) !== '[') {
+            $socketHost = '[' . $socketHost . ']';
+        }
+        $transport = $config['tls'] ? 'tls' : 'tcp';
+        $errno = 0;
+        $errstr = '';
+        $socket = @stream_socket_client($transport . '://' . $socketHost . ':' . $config['port'], $errno, $errstr, 4, STREAM_CLIENT_CONNECT);
+        if (!is_resource($socket)) {
+            throw new Exception(__('Connexion au broker MQTT impossible : ', __FILE__) . trim($errstr . ' ' . $errno));
+        }
+
+        try {
+            stream_set_timeout($socket, 4);
+            $clientId = 'acreexp_php_' . substr(md5(self::PLUGIN_ID . microtime(true) . mt_rand()), 0, 18);
+            $flags = 0x02; // clean session : la commande ne doit jamais être rejouée après reconnexion.
+            $payload = self::mqttString($clientId);
+            if ($config['user'] !== '' || $config['pass'] !== '') {
+                $flags |= 0x80;
+                $payload .= self::mqttString($config['user']);
+            }
+            if ($config['pass'] !== '') {
+                $flags |= 0x40;
+                $payload .= self::mqttString($config['pass']);
+            }
+
+            $variableHeader = "\x00\x04MQTT" . chr(4) . chr($flags) . pack('n', 10);
+            $connectBody = $variableHeader . $payload;
+            self::mqttWrite($socket, chr(0x10) . self::mqttEncodeRemainingLength(strlen($connectBody)) . $connectBody);
+
+            $connack = self::mqttRead($socket, 4);
+            if (ord($connack[0]) !== 0x20 || ord($connack[1]) !== 0x02) {
+                throw new Exception(__('Réponse MQTT CONNACK invalide', __FILE__));
+            }
+            $returnCode = ord($connack[3]);
+            if ($returnCode !== 0) {
+                throw new Exception(self::mqttConnackError($returnCode));
+            }
+
+            $publishBody = self::mqttString($_topic) . (string) $_payload;
+            self::mqttWrite($socket, chr(0x30) . self::mqttEncodeRemainingLength(strlen($publishBody)) . $publishBody);
+            self::mqttWrite($socket, "\xE0\x00");
+        } finally {
+            @fclose($socket);
+        }
+    }
+
+    private static function loadMqttManagerClass() {
+        if (class_exists('mqtt2')) {
+            return true;
+        }
+        $mqtt2Class = dirname(__FILE__) . '/../../../mqtt2/core/class/mqtt2.class.php';
+        if (file_exists($mqtt2Class)) {
+            require_once $mqtt2Class;
+        }
+        return class_exists('mqtt2');
+    }
+
+    // Secours si le broker n'est joignable que par le démon MQTT Manager de Jeedom.
+    private static function publishViaMqttManager($_topic, $_payload) {
+        try {
+            $plugin = plugin::byId('mqtt2');
+            if (!is_object($plugin) || !$plugin->isActive() || !self::loadMqttManagerClass() || !method_exists('mqtt2', 'publish')) {
+                return false;
+            }
+            $method = new ReflectionMethod('mqtt2', 'publish');
+            $options = array('qos' => 0, 'retain' => false);
+            if ($method->getNumberOfParameters() >= 3) {
+                $result = $method->invoke(null, $_topic, $_payload, $options);
+            } else {
+                $result = $method->invoke(null, $_topic, $_payload);
+            }
+            return $result !== false;
+        } catch (Exception $e) {
+            log::add(self::PLUGIN_ID, 'warning', 'Publication via MQTT Manager impossible : ' . $e->getMessage());
+        } catch (Throwable $e) {
+            log::add(self::PLUGIN_ID, 'warning', 'Publication via MQTT Manager impossible : ' . $e->getMessage());
+        }
+        return false;
+    }
+
+    private static function publishMqttMessage($_topic, $_payload, $_controller = null) {
+        try {
+            self::publishMqttDirect($_topic, $_payload, $_controller);
+            return 'direct';
+        } catch (Exception $e) {
+            log::add(self::PLUGIN_ID, 'warning', 'Publication MQTT directe impossible, tentative via MQTT Manager : ' . $e->getMessage());
+            if (self::publishViaMqttManager($_topic, $_payload)) {
+                return 'mqtt2';
+            }
+            throw $e;
+        }
+    }
+
+    // Chemin normal des commandes Jeedom : un message MQTT non retained est consommé par le watchdog puis exécuté en file.
+    public static function publishActionCommand($_controller, $_type, $_id, $_payload) {
+        if (!is_object($_controller)) {
+            throw new Exception(__('Centrale acreexp introuvable pour la commande', __FILE__));
+        }
+        if (!self::controllerDaemonRunning($_controller)) {
+            throw new Exception(__('Démon acreexp arrêté : démarrez le démon avant d’envoyer des commandes', __FILE__));
+        }
+        $type = self::normalizeType($_type);
+        if (!in_array($type, array('secteurs', 'zones', 'doors', 'outputs'))) {
+            throw new Exception(__('Type de commande acreexp invalide : ', __FILE__) . $_type);
+        }
+        $id = self::cleanKey($_id, '');
+        if ($id === '') {
+            throw new Exception(__('Identifiant de commande acreexp vide', __FILE__));
+        }
+        $payload = self::normalizeActionPayload($_payload);
+        if (!self::actionIsAllowed($type, $payload)) {
+            throw new Exception(__('Commande acreexp non autorisée : ', __FILE__) . $payload);
+        }
+
+        $topic = self::getBaseTopic($_controller) . '/' . $type . '/' . $id . '/set';
+        $transport = self::publishMqttMessage($topic, $payload, $_controller);
+        log::add(self::PLUGIN_ID, 'debug', 'Commande MQTT SPC publiée : topic=' . $topic . ' payload=' . $payload . ' transport=' . $transport);
+        return array('topic' => $topic, 'payload' => $payload, 'transport' => $transport);
+    }
 }
 
+// Classe des commandes Jeedom : elle transforme un clic utilisateur en ordre MQTT pour le watchdog.
 class acreexpCmd extends cmd {
+    // Exécution d'une commande action : vérifie les droits puis publie un message MQTT non retained.
     public function execute($_options = array()) {
         $eqLogic = $this->getEqLogic();
         $type = acreexp::normalizeType($eqLogic->getConfiguration('acre_type'));
@@ -2187,36 +2552,7 @@ class acreexpCmd extends cmd {
         $normalizedAction = acreexp::normalizeActionTopicPayload('', $payload, $type, $id, $this->getLogicalId(), acreexp::getBaseTopic($controller));
         $payload = isset($normalizedAction[1]) ? $normalizedAction[1] : $payload;
 
-        if (!acreexp::actionIsAllowed($type, $payload)) {
-            throw new Exception(__('Commande acreexp non autorisée : ', __FILE__) . $payload);
-        }
-
-        acreexp::generateConfig($controller);
-
-        $pluginDir = realpath(dirname(__FILE__) . '/../../');
-        $python = $pluginDir . '/resources/venv/bin/python3';
-        $script = $pluginDir . '/resources/acre_exp/acre_exp_command.py';
-        if (!file_exists($python) || !file_exists($script)) {
-            throw new Exception(__('Dépendances Python non installées', __FILE__));
-        }
-
-        $cmd = escapeshellarg($python) . ' ' . escapeshellarg($script);
-        $cmd .= ' -c ' . escapeshellarg(acreexp::getControllerConfigFile($controller));
-        $cmd .= ' --type ' . escapeshellarg($type);
-        $cmd .= ' --id ' . escapeshellarg(acreexp::cleanKey($id));
-        $cmd .= ' --payload ' . escapeshellarg($payload);
-
-        log::add('acreexp', 'debug', 'Commande directe SPC : type=' . $type . ' id=' . acreexp::cleanKey($id) . ' payload=' . $payload);
-        $output = array();
-        $returnCode = 0;
-        exec($cmd . ' 2>&1', $output, $returnCode);
-        $raw = implode("\n", $output);
-        $result = json_decode($raw, true);
-
-        if ($returnCode != 0 || !is_array($result) || empty($result['ok'])) {
-            $message = (is_array($result) && isset($result['error'])) ? $result['error'] : $raw;
-            log::add('acreexp', 'error', 'Commande directe SPC impossible : ' . $message);
-            throw new Exception(__('Commande SPC impossible : ', __FILE__) . $message);
-        }
+        // Le watchdog déjà connecté à la centrale consomme ce topic et sérialise les actions dans sa file interne.
+        acreexp::publishActionCommand($controller, $type, $id, $payload);
     }
 }

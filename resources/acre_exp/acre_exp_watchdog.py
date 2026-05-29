@@ -11,6 +11,7 @@ from typing import Dict, Optional
 
 from acre_exp_status import SPCClient as StatusSPCClient
 
+# Watchdog lancé par Jeedom : il lit la centrale en boucle, publie les états MQTT et traite les commandes reçues.
 PLUGIN_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_CONFIG_FILE = os.path.join(PLUGIN_ROOT, "data", "config.yml")
 
@@ -34,6 +35,7 @@ try:
 except Exception:
     CallbackAPIVersion = None  # paho-mqtt < 1.6
 
+# Charge la configuration runtime écrite par PHP juste avant le démarrage du démon.
 def load_cfg(path: str):
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
@@ -81,6 +83,19 @@ def _coerce_float(value, default: float, min_value: float) -> float:
     return result
 
 
+def _coerce_int(value, default: int, min_value: int, max_value: int) -> int:
+    try:
+        result = int(value)
+    except Exception:
+        result = default
+    if result < min_value:
+        return min_value
+    if result > max_value:
+        return max_value
+    return result
+
+
+# Client SPC en mode supervision : il réutilise le parser du scan ponctuel et renforce la gestion de session.
 class SPCClient(StatusSPCClient):
     def __init__(self, cfg: dict, debug: bool = False):
         super().__init__(cfg, debug)
@@ -97,26 +112,15 @@ class SPCClient(StatusSPCClient):
             logging.debug("Dernière tentative de login il y a %.1fs — attente min %ss", delta, self.min_login_interval)
         return too_recent
 
+    # Vérifie qu'un SID SPC en cache existe sans requête de ping : le fetch suivant gérera une session expirée.
     def _session_valid(self, sid: str) -> bool:
         if not sid:
             return False
-        try:
-            url = f"{self.host}/secure.htm?session={sid}&page=spc_home"
-            r = self._get(url, referer=f"{self.host}/secure.htm?session={sid}&page=spc_home")
-        except Exception:
-            if self.debug:
-                logging.debug("Validation session %s impossible (erreur requête)", _redact_session(sid), exc_info=True)
-            return False
-
-        if self._is_login_response(r.text, getattr(r, "url", ""), True):
-            if self.debug:
-                logging.debug("Session %s invalide : page de login renvoyée", _redact_session(sid))
-            return False
-
-        if self.debug:
-            logging.debug("Session %s toujours valide", _redact_session(sid))
+        # On évite de charger spc_home à chaque cycle rapide. Si la centrale a fermé la session,
+        # fetch() recevra la page de login, purgera le cache et relancera une authentification.
         return True
 
+    # Connexion à la centrale avec les identifiants fournis dans Jeedom, puis sauvegarde du SID et des cookies.
     def _do_login(self) -> str:
         if self.debug:
             logging.debug("Connexion SPC…")
@@ -147,6 +151,7 @@ class SPCClient(StatusSPCClient):
             return sid
         return ""
 
+    # Fournit une session valide au watchdog en évitant les reconnexions trop rapprochées.
     def get_or_login(self) -> str:
         data = self._load_session_cache()
         sid = data.get("session", "")
@@ -495,6 +500,7 @@ class SPCClient(StatusSPCClient):
                 return SPCClient.zone_id_from_name(name)
         return ""
 
+    # Récupère les informations actives selon la configuration : zones, secteurs, portes, sorties et centrale.
     def fetch(self, include=None):
         data = super().fetch_status(include=include)
         if isinstance(data, dict) and data.get("error") == "Impossible d’obtenir une session":
@@ -681,9 +687,40 @@ class SPCClient(StatusSPCClient):
         suffix = ". Boutons vus: " + ", ".join(available[:12]) if available else ""
         raise RuntimeError("bouton de commande secteur introuvable pour " + action + "/" + area_suffix + suffix)
 
+    def _area_current_mode(self, area_num: str):
+        try:
+            data = self.fetch(include={"zones": False, "areas": True, "doors": False, "outputs": False, "controller": False})
+        except TypeError:
+            data = self.fetch()
+        except Exception:
+            return None, ""
+        for area in data.get("areas", []):
+            sid = str(area.get("sid") or "").strip() if isinstance(area, dict) else ""
+            if sid.isdigit():
+                sid = str(int(sid))
+            if sid != str(area_num):
+                continue
+            label = str(area.get("nom") or area.get("secteur") or sid).strip() if isinstance(area, dict) else sid
+            return self.area_num(area), label
+        return None, ""
+
+    # Envoie une action secteur à la centrale en retrouvant le bouton HTML correspondant.
     def send_area_command(self, area_id: str, command: str):
         area_num, suffix, area_label = self._resolve_area_suffix(area_id)
         action, mode, mode_label, matched = self._command_to_button(suffix, command)
+        current_mode, current_label = self._area_current_mode(area_num)
+        if current_mode == mode:
+            return {
+                "ok": True,
+                "area_id": area_num or "0",
+                "mode": mode,
+                "button": action,
+                "label": current_label or area_label or area_num or suffix,
+                "mode_label": mode_label,
+                "token": matched,
+                "noop": True,
+            }
+
 
         sid = self.get_or_login()
         if not sid:
@@ -842,6 +879,7 @@ class SPCClient(StatusSPCClient):
 
         raise ValueError(f"commande '{command}' inconnue")
 
+    # Envoie une action zone, par exemple inhiber, isoler ou restaurer.
     def send_zone_command(self, zone_id: str, command: str):
         zone_num, zone_label = self._resolve_zone_number(zone_id)
         button, value, action, action_label = self._zone_command_to_button(zone_num, command)
@@ -966,6 +1004,7 @@ class SPCClient(StatusSPCClient):
 
         raise ValueError(f"commande '{command}' inconnue")
 
+    # Envoie une action porte, par exemple verrouiller, déverrouiller ou impulsion.
     def send_door_command(self, door_id: str, command: str):
         door_num, door_label = self._resolve_door_number(door_id)
         button, value, action, action_label = self._door_command_to_button(door_num, command)
@@ -1010,7 +1049,9 @@ class SPCClient(StatusSPCClient):
             "label": label,
         }
 
+# Couche MQTT : publication des états vers le broker, réception des commandes et rappel HTTP vers Jeedom.
 class MQ:
+    # Initialise le client MQTT avec le broker et les droits de contrôle définis dans la configuration Jeedom.
     def __init__(self, cfg: dict, control_flags: Optional[Dict[str, bool]] = None):
         m = cfg.get("mqtt", {})
         j = cfg.get("jeedom", {})
@@ -1021,6 +1062,8 @@ class MQ:
         self.base = m.get("base_topic", "spc").strip("/")
         self.qos  = int(m.get("qos", 0))
         self.retain = bool(m.get("retain", True))
+        self.tls = _coerce_bool(m.get("tls"), False)
+        self.connect_retries = _coerce_int(m.get("connect_retries", 15), 15, 1, 120)
         self.client_id = m.get("client_id", "spc42-watchdog")
         proto = str(m.get("protocol", "v311")).lower()
         self.protocol = mqtt.MQTTv5 if proto in ("v5", "mqttv5", "5") else mqtt.MQTTv311
@@ -1031,7 +1074,8 @@ class MQ:
         for key, default in defaults.items():
             self.control_enabled[key] = _coerce_bool(control_flags.get(key), default)
 
-        self.command_queue: "queue.Queue" = queue.Queue()
+        # Les commandes MQTT reçues sont mises en file pour être exécutées dans la boucle principale, hors callback MQTT.
+        self.command_queue: "queue.Queue" = queue.Queue(maxsize=200)
         self.jeedom_callback = str(j.get("callback") or "").strip()
         self.jeedom_apikey = str(j.get("apikey") or "").strip()
         self.jeedom_queue: "queue.Queue" = queue.Queue(maxsize=1000)
@@ -1109,6 +1153,9 @@ class MQ:
 
         if self.user:
             self.client.username_pw_set(self.user, self.pwd)
+        if self.tls:
+            self.client.tls_set()
+            print("[MQTT] TLS activé")
 
         self.connected = False
         self.client.on_connect = _on_connect
@@ -1123,27 +1170,33 @@ class MQ:
             return self.base
         return f"{self.base}/{suffix}"
 
+    # Worker séparé : notifie Jeedom sans bloquer la boucle MQTT si l'HTTP est lent.
     def _jeedom_worker(self):
-        while True:
-            item = self.jeedom_queue.get()
-            try:
-                if item is self.jeedom_stop:
-                    return
-                topic, payload = item
-                response = requests.post(
-                    self.jeedom_callback,
-                    data={
-                        "apikey": self.jeedom_apikey,
-                        "topic": topic,
-                        "payload": str(payload),
-                    },
-                    timeout=10,
-                )
-                response.raise_for_status()
-            except Exception as exc:
-                print(f"[Jeedom] Callback impossible: {exc}")
-            finally:
-                self.jeedom_queue.task_done()
+        # Une Session conserve le socket TCP vers Jeedom quand Apache/Nginx autorise le keep-alive.
+        session = requests.Session()
+        try:
+            while True:
+                item = self.jeedom_queue.get()
+                try:
+                    if item is self.jeedom_stop:
+                        return
+                    topic, payload = item
+                    response = session.post(
+                        self.jeedom_callback,
+                        data={
+                            "apikey": self.jeedom_apikey,
+                            "topic": topic,
+                            "payload": str(payload),
+                        },
+                        timeout=10,
+                    )
+                    response.raise_for_status()
+                except Exception as exc:
+                    print(f"[Jeedom] Callback impossible: {exc}")
+                finally:
+                    self.jeedom_queue.task_done()
+        finally:
+            session.close()
 
     def _notify_jeedom(self, topic, payload):
         if not self.jeedom_thread:
@@ -1153,6 +1206,7 @@ class MQ:
         except queue.Full:
             print(f"[Jeedom] File callback pleine, message ignoré: {topic}")
 
+    # Callback MQTT appelé à chaque topic .../set : valide la catégorie puis place la commande en file.
     def _on_message(self, client, userdata, msg):
         topic = msg.topic if isinstance(msg.topic, str) else msg.topic.decode("utf-8", "ignore")
         if not topic:
@@ -1190,7 +1244,12 @@ class MQ:
             print(f"[MQTT] Commande ignorée (payload vide) pour {category[:-1]} {target}")
             self.pub(f"{category}/{target}/command_result", "error:payload-empty")
             return
-        self.command_queue.put((cmd_type, target, payload, topic))
+        try:
+            self.command_queue.put_nowait((cmd_type, target, payload, topic))
+        except queue.Full:
+            print(f"[MQTT] File commandes pleine, commande ignorée: {topic}")
+            self.pub(f"{category}/{target}/command_result", "error:command-queue-full")
+            return
         print(f"[MQTT] Commande reçue: {topic} → '{payload}'")
 
     def _set_conn(self, ok: bool, rc: int):
@@ -1201,19 +1260,34 @@ class MQ:
         self.connected = False
         print("[MQTT] Déconnecté")
 
+    # Connexion au broker avec nombre d'essais limité pour laisser Jeedom marquer le démon en NOK si la config est mauvaise.
     def connect(self):
-        while True:
+        for attempt in range(1, self.connect_retries + 1):
             try:
+                print(f"[MQTT] Connexion tentative {attempt}/{self.connect_retries} vers {self.host}:{self.port}")
                 self.client.connect(self.host, self.port, keepalive=30)
                 self.client.loop_start()
                 for _ in range(30):
                     if self.connected:
                         return
                     time.sleep(0.2)
+                self.client.loop_stop()
+                try:
+                    self.client.disconnect()
+                except Exception:
+                    pass
+                print("[MQTT] Connexion non établie pendant la fenêtre d'attente")
             except Exception as e:
-                print(f"[MQTT] Erreur: {e}")
-            time.sleep(2)
+                try:
+                    self.client.loop_stop()
+                except Exception:
+                    pass
+                print(f"[MQTT] Erreur tentative {attempt}/{self.connect_retries}: {e}")
+            if attempt < self.connect_retries:
+                time.sleep(2)
+        raise RuntimeError(f"Connexion MQTT impossible après {self.connect_retries} tentative(s)")
 
+    # Publie un état sur MQTT et pousse la même valeur vers Jeedom via le callback HTTP.
     def pub(self, topic, payload):
         full = self._topic(topic)
         try:
@@ -1237,6 +1311,7 @@ class MQ:
             pass
         self.jeedom_thread.join(timeout=3)
 
+# Boucle principale : charge la config, publie un snapshot initial, puis alterne refresh rapide, refresh lent et commandes.
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("-c", "--config", default=DEFAULT_CONFIG_FILE,
@@ -1269,6 +1344,7 @@ def main() -> None:
             flags[key] = _coerce_bool(section.get(key), default)
         return flags
 
+    # Ces flags viennent de l'onglet Configuration et indiquent quelles familles d'informations publier.
     info_flags = _build_feature_flags(wd.get("information"), True)
     control_flags = _build_feature_flags(wd.get("controle"), False)
 
@@ -1304,6 +1380,7 @@ def main() -> None:
             }
         return filters
 
+    # Filtres optionnels : limitent les zones/secteurs/portes/sorties réellement suivis par le watchdog.
     filters = _build_filters(wd.get("filters"))
 
     def _allowed(kind: str, *values) -> bool:
@@ -1377,6 +1454,7 @@ def main() -> None:
         "areas": info_secteurs,
         "doors": False,
         "outputs": False,
+        # Les informations centrale changent lentement : elles restent sur slow_include pour soulager l'interface SPC.
         "controller": False,
     }
     slow_include = {
@@ -1387,6 +1465,7 @@ def main() -> None:
         "controller": info_controller,
     }
 
+    # MQTT est démarré après lecture des droits de contrôle pour ne souscrire qu'aux commandes autorisées.
     mq  = MQ(cfg, control_flags=control_flags)
 
     print(
@@ -1457,6 +1536,16 @@ def main() -> None:
     def _controller_label_topic(label: str, fallback: str) -> str:
         return _safe_topic_level(label, fallback)
 
+    def realtime_controller_sections(sections):
+        kept = []
+        for section in sections or []:
+            if not isinstance(section, dict):
+                continue
+            if section.get("slug") in {"alimentation"}:
+                kept.append(section)
+        return kept
+
+    # Publie les informations hardware/système de la centrale uniquement quand une valeur change.
     def publish_controller_sections(sections, tick_label=None, log_section=False):
         changed = False
         for section in sections or []:
@@ -1508,7 +1597,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGTERM, stop)
 
-    # Snapshot initial
+    # Snapshot initial : publie l'état complet au démarrage pour que Jeedom ait tout de suite des valeurs cohérentes.
     snap = apply_filters(spc.fetch(include=full_include))
     for z in snap["zones"]:
         zid = SPCClient.zone_id_from_name(z)
@@ -1620,6 +1709,7 @@ def main() -> None:
             return str(int(tok))
         return tok
 
+    # Traite toutes les commandes MQTT en attente et publie un command_result pour Jeedom.
     def process_commands() -> bool:
         handled = False
         while True:
@@ -1801,6 +1891,9 @@ def main() -> None:
                 if old_label is None or label != old_label:
                     mq.pub(f"secteurs/{sid}/state_label", label)
                     last_a_label[sid] = label
+
+        if info_controller:
+            publish_controller_sections(realtime_controller_sections(data.get("controller", [])), tick, log_changes)
 
         slow_data = {"doors": [], "outputs": [], "controller": []}
         now_monotonic = time.monotonic()

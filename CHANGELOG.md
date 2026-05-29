@@ -2,12 +2,14 @@
 
 ## 0.3.0
 
+- Licence clarifiée en propriétaire / tous droits réservés : revente, redistribution et modification interdites sans accord écrit.
 - Passage à une seule centrale SPC configurée depuis l'onglet Configuration du plugin.
 - Scan initial automatique au démarrage du démon pour créer/mettre à jour les équipements et commandes.
 - Commandes zones normalisées : nom, état binaire, état texte, puis actions inhiber/isoler/test/restaurer.
 - Commandes groupes/secteurs normalisées : état numérique, état texte et actions MES/MHS/partiels.
 - Reprise des libellés personnalisés des modes partiels depuis l'interface web SPC quand ils sont disponibles.
 - Regroupement des statuts et informations hardware de la centrale sur l'équipement centrale SPC.
+- Chiffrement en base de données des configurations sensibles `spc_pin` et `mqtt_pass` via le core Jeedom.
 
 ## 0.1.0
 
