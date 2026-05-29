@@ -4,16 +4,19 @@
 import base64
 import os, re, sys, json, time, pathlib, argparse, logging, unicodedata
 import requests
+import urllib3
 from bs4 import BeautifulSoup
 from http.cookiejar import MozillaCookieJar
 from urllib.parse import urljoin
 import yaml
 
+# Ce script fait un scan ponctuel de la centrale SPC et renvoie un inventaire JSON à Jeedom.
 PLUGIN_ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = PLUGIN_ROOT / "data"
 DEFAULT_STATE_DIR = DEFAULT_DATA_DIR / "state"
 DEFAULT_CONFIG_FILE = DEFAULT_DATA_DIR / "config.yml"
 
+# Charge le fichier config.yml généré par acreexp.class.php avec l'adresse SPC, l'utilisateur et le PIN encodé.
 def load_cfg(path: str):
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
@@ -38,6 +41,7 @@ def _redact_url(value: str) -> str:
         return ""
     return re.sub(r"([?&]session=)[0-9A-Za-zx]+", r"\1***", str(value))
 
+# Lit un secret depuis la configuration runtime ; le PIN est transmis en base64 pour éviter les soucis YAML.
 def _config_secret(section: dict, key: str, encoded_key: str) -> str:
     encoded = section.get(encoded_key, "")
     if encoded:
@@ -47,7 +51,24 @@ def _config_secret(section: dict, key: str, encoded_key: str) -> str:
             logging.warning("Secret %s invalide, fallback sur %s", encoded_key, key)
     return section.get(key, "")
 
+def _config_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in ("1", "true", "yes", "y", "on", "oui"):
+            return True
+        if normalized in ("0", "false", "no", "n", "off", "non"):
+            return False
+    return default
+
+# Client HTTP de la centrale : il gère la session web SPC, les cookies, le login et le parsing des pages HTML.
 class SPCClient:
+    # Initialise la connexion avec les identifiants fournis dans l'onglet Configuration du plugin Jeedom.
     def __init__(self, cfg: dict, debug: bool = False):
         spc = cfg.get("spc", {})
         self.host   = spc.get("host", "").rstrip("/")
@@ -56,7 +77,10 @@ class SPCClient:
         self.lang   = str(spc.get("language", 253))
         self.cache  = spc.get("session_cache_dir", str(DEFAULT_STATE_DIR))
         self.min_login_interval = int(spc.get("min_login_interval_sec", 60))
+        self.verify_ssl = _config_bool(spc.get("verify_ssl", False), False)
         self.debug = bool(spc.get("_debug", False)) or debug
+        if not self.verify_ssl:
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
         ensure_dir(self.cache)
         self.session_file = os.path.join(self.cache, "spc_session.json")
@@ -65,11 +89,13 @@ class SPCClient:
         self.session = requests.Session()
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0 Safari/537.36",
-            "Connection": "keep-alive",
+            # Les centrales SPC ferment souvent vite leurs sockets HTTP : on évite de recycler une connexion morte.
+            "Connection": "close",
         })
         self.cookiejar = MozillaCookieJar(self.cookie_file)
         self._load_cookies()
 
+    # Recharge les cookies sauvegardés pour éviter de se reconnecter inutilement à chaque scan.
     def _load_cookies(self):
         try:
             if os.path.exists(self.cookie_file):
@@ -87,20 +113,22 @@ class SPCClient:
         except Exception:
             pass
 
+    # Wrapper GET avec timeout et encodage homogène pour lire les pages de la centrale.
     def _get(self, url, referer=None):
         headers = {}
         if referer:
             headers["Referer"] = referer
-        r = self.session.get(url, timeout=8, headers=headers, allow_redirects=True)
+        r = self.session.get(url, timeout=8, headers=headers, allow_redirects=True, verify=self.verify_ssl)
         r.raise_for_status()
         r.encoding = "utf-8"
         return r
 
+    # Wrapper POST utilisé pour le login et les actions envoyées à l'interface SPC.
     def _post(self, url, data, referer=None, allow_redirects=True):
         headers = {}
         if referer:
             headers["Referer"] = referer
-        r = self.session.post(url, data=data, allow_redirects=allow_redirects, timeout=8, headers=headers)
+        r = self.session.post(url, data=data, allow_redirects=allow_redirects, timeout=8, headers=headers, verify=self.verify_ssl)
         r.raise_for_status()
         r.encoding = "utf-8"
         return r
@@ -122,6 +150,7 @@ class SPCClient:
         except Exception:
             pass
 
+    # Supprime session et cookies locaux quand la centrale renvoie une session expirée ou invalide.
     def _reset_session_state(self):
         try:
             self.session.cookies.clear()
@@ -160,6 +189,7 @@ class SPCClient:
             return True
         return "utilisateur déconnecté" in low
 
+    # Se connecte à la centrale avec user/PIN, récupère le SID SPC et le met en cache.
     def _do_login(self):
         logging.debug("Performing login…")
         try:
@@ -176,6 +206,7 @@ class SPCClient:
             return sid
         return ""
 
+    # Retourne une session SPC valide, en réutilisant le cache si possible puis en relançant le login si besoin.
     def get_or_login(self):
         d = self._load_session_cache()
         sid = d.get("session", "")
@@ -471,7 +502,7 @@ class SPCClient:
             "partset_a": "MES Partiel A",
             "partset_b": "MES Partiel B",
         }
-        labels = dict(defaults)
+        labels = {}
         for node in row.find_all(["input", "button"]):
             name = str(node.get("name") or node.get("id") or "").strip()
             action = cls._area_action_from_name(name)
@@ -568,6 +599,7 @@ class SPCClient:
             return 4
         return -1
 
+    # Analyse la page des zones et extrait identifiant, nom, état et entrée pour Jeedom.
     def parse_zones(self, html):
         soup = BeautifulSoup(html, "html.parser")
         grid = soup.find("table", {"class": "gridtable"})
@@ -648,6 +680,7 @@ class SPCClient:
                 zones.append(zone_data)
         return zones
 
+    # Analyse les secteurs/groupes et détecte aussi les boutons disponibles pour MES/MHS/partiels.
     def parse_areas(self, html):
         soup = BeautifulSoup(html, "html.parser")
         areas = []
@@ -705,6 +738,7 @@ class SPCClient:
                 })
         return areas
 
+    # Analyse les portes pour remonter leur état et leur mode de verrouillage.
     def parse_doors(self, html):
         soup = BeautifulSoup(html, "html.parser")
         grid = soup.find("table", {"class": "gridtable"})
@@ -774,6 +808,7 @@ class SPCClient:
                 return 0
         return -1
 
+    # Analyse les sorties de la centrale et retrouve l'action ON/OFF disponible si elle existe.
     def parse_outputs(self, html):
         soup = BeautifulSoup(html, "html.parser")
         outputs = []
@@ -973,6 +1008,7 @@ class SPCClient:
 
         raise ValueError(f"commande '{command}' inconnue")
 
+    # Envoie une commande directe à une sortie en reproduisant le bouton attendu par l'interface web SPC.
     def send_output_command(self, output_id: str, command: str):
         output_num, output_label, output_data = self._resolve_output_number(output_id)
         if not output_data:
@@ -1029,6 +1065,7 @@ class SPCClient:
         slug = re.sub(r"_+", "_", slug).strip("_")
         return slug
 
+    # Analyse la page de statut matériel/système de la centrale pour créer les infos hardware Jeedom.
     def parse_controller(self, html):
         soup = BeautifulSoup(html, "html.parser")
         sections = []
@@ -1098,6 +1135,7 @@ class SPCClient:
 
         return sections
 
+    # Récupère toutes les pages demandées depuis la centrale et retourne un dictionnaire complet d'inventaire.
     def fetch_status(self, include=None):
         include = include or {}
 
@@ -1207,6 +1245,7 @@ class SPCClient:
         self._save_session_cache(sid)
         return {"zones": zones, "areas": areas, "doors": doors, "outputs": outputs, "controller": controller}
 
+# Point d'entrée CLI appelé par PHP pendant une synchronisation manuelle ou au démarrage du démon.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-c", "--config", default=str(DEFAULT_CONFIG_FILE))

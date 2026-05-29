@@ -44,6 +44,14 @@ if (!isConnect('admin')) {
             <div class="col-lg-4 help-block">253 = Français, 0 = Anglais</div>
         </div>
 
+        <div class="form-group">
+            <label class="col-lg-4 control-label">{{Vérifier certificat HTTPS}}</label>
+            <div class="col-lg-2">
+                <input type="checkbox" class="configKey" data-l1key="spc_verify_ssl" />
+            </div>
+            <div class="col-lg-4 help-block">{{Décochez pour les centrales avec certificat auto-signé.}}</div>
+        </div>
+
         <legend><i class="fas fa-network-wired"></i> {{MQTT}}</legend>
 
         <div class="form-group">
@@ -87,6 +95,14 @@ if (!isConnect('admin')) {
             <div class="col-lg-4">
                 <input type="password" class="configKey form-control" data-l1key="mqtt_pass" autocomplete="new-password" />
             </div>
+        </div>
+
+        <div class="form-group">
+            <label class="col-lg-4 control-label">{{MQTT SSL/TLS}}</label>
+            <div class="col-lg-2">
+                <input type="checkbox" class="configKey" data-l1key="mqtt_tls" />
+            </div>
+            <div class="col-lg-4 help-block">{{À activer uniquement si le broker MQTT distant accepte TLS.}}</div>
         </div>
 
         <legend><i class="fas fa-cogs"></i> {{Scan et rafraîchissement}}</legend>

@@ -1,34 +1,33 @@
 {
-  "id": "acreexp",
-  "name": "ACRE SPC",
-  "pluginVersion": "0.3.0",
-  "description": {
-    "fr_FR": "Plugin Jeedom pour intégrer une centrale ACRE/SPC via MQTT avec supervision et commandes contrôlées."
-  },
-  "licence": "AGPL",
-  "author": "MrJuju0319",
-  "require": "4.5",
-  "os": {
-    "min": 11,
-    "max": 13.99
-  },
-  "category": "security",
-  "hasDependency": true,
-  "hasOwnDeamon": true,
-  "maxDependancyInstallTime": 20,
-  "changelog": "docs/fr_FR/changelog",
-  "documentation": "docs/fr_FR/index",
-  "changelog_beta": "docs/fr_FR/changelog",
-  "documentation_beta": "docs/fr_FR/index",
-  "language": [
-    "fr_FR"
-  ],
-  "compatibility": [
-    "atlas",
-    "luna",
-    "rpi",
-    "docker",
-    "diy",
-    "mobile"
-  ]
+	"id": "acreexp",
+	"name": "ACRE Exporter",
+	"description": {
+		"fr_FR": "Plugin Jeedom pour intégrer une centrale ACRE/SPC via MQTT avec supervision et commandes contrôlées."
+	},
+	"licence": "Propriétaire",
+	"author": "MrJuju0319",
+	"require": "4.5",
+	"os": {
+		"min": 11,
+		"max": 13.99
+	},
+	"category": "security",
+	"hasDependency": true,
+	"hasOwnDeamon": true,
+	"maxDependancyInstallTime": 20,
+	"changelog": "docs/fr_FR/changelog",
+	"documentation": "docs/fr_FR/index",
+	"changelog_beta": "docs/fr_FR/changelog",
+	"documentation_beta": "docs/fr_FR/index",
+	"language": [
+		"fr_FR"
+	],
+	"compatibility": [
+		"rpi",
+		"docker",
+		"diy",
+		"mobile",
+		"atlas",
+		"luna"
+	]
 }

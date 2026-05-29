@@ -198,9 +198,12 @@
     function acreexpRefreshEqForm() {
         var type = acreexpCurrentType();
         var isController = type === 'centrale';
+        var isSector = type === 'secteurs';
         $('.acreexp-controller-form').toggle(isController);
         $('.acreexp-child-form').toggle(!isController);
         $('.acreexp-controller-form .eqLogicAttr').prop('disabled', !isController);
+        $(".acreexp-sector-form").toggle(isSector);
+        $(".acreexp-sector-form .eqLogicAttr").prop("disabled", !isSector);
         $('.acreexp-child-form .eqLogicAttr').prop('disabled', isController);
         if (isController) {
             var typeField = $('.eqLogicAttr[data-l1key="configuration"][data-l2key="acre_type"]');

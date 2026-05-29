@@ -1,1 +1,23 @@
-AGPL-3.0-or-later
+Licence propriétaire - Tous droits réservés
+
+Copyright (c) 2026 MrJuju0319. Tous droits réservés.
+
+Le plugin Jeedom "ACRE Exporter" / "acreexp", incluant son code source, ses scripts, sa documentation, ses ressources, sa structure et ses fichiers de configuration fournis dans ce dépôt, est la propriété exclusive de MrJuju0319, sauf mention contraire explicite pour des dépendances tierces.
+
+Aucune licence open source n'est accordée par ce fichier.
+
+Sans autorisation écrite préalable du titulaire des droits, il est strictement interdit de :
+
+1. copier, publier, partager, redistribuer ou mettre à disposition tout ou partie du plugin ;
+2. vendre, revendre, louer, sous-licencier ou exploiter commercialement tout ou partie du plugin ;
+3. modifier, adapter, traduire, fusionner, dériver ou créer une version modifiée du plugin ;
+4. supprimer, masquer ou altérer les mentions de propriété, de copyright ou de licence ;
+5. utiliser le nom, les sources ou les ressources du plugin pour créer une version concurrente ou dérivée.
+
+L'utilisation du plugin est autorisée uniquement pour les personnes ou entités ayant reçu une autorisation directe du titulaire des droits ou ayant obtenu le plugin par un canal de distribution autorisé. Toute autorisation accordée est personnelle, non exclusive, non transférable et révocable en cas de non-respect de cette licence.
+
+Les bibliothèques et dépendances tierces utilisées par le plugin restent soumises à leurs propres licences respectives. Cette licence ne modifie pas les droits accordés par ces composants tiers.
+
+Cette licence ne limite pas les droits impératifs prévus par la loi applicable. Toute demande d'autorisation, de modification, de redistribution ou de partenariat commercial doit être adressée au titulaire des droits.
+
+Le plugin est fourni sans garantie d'aucune sorte. Le titulaire des droits ne pourra être tenu responsable d'un dommage direct ou indirect lié à son installation, son utilisation, sa modification non autorisée ou sa redistribution non autorisée.
