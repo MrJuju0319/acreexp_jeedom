@@ -15,10 +15,10 @@
 	"hasDependency": true,
 	"hasOwnDeamon": true,
 	"maxDependancyInstallTime": 20,
-	"changelog": "docs/fr_FR/changelog",
-	"documentation": "docs/fr_FR/index",
-	"changelog_beta": "docs/fr_FR/changelog",
-	"documentation_beta": "docs/fr_FR/index",
+	"changelog": "https://github.com/MrJuju0319/acreexp_jeedom/blob/Beta/docs/fr_FR/changelog.md",
+	"documentation": "https://github.com/MrJuju0319/acreexp_jeedom/blob/Beta/docs/fr_FR/index.md",
+	"changelog_beta": "https://github.com/MrJuju0319/acreexp_jeedom/blob/Beta/docs/fr_FR/changelog.md",
+	"documentation_beta": "https://github.com/MrJuju0319/acreexp_jeedom/blob/Beta/docs/fr_FR/index.md",
 	"language": [
 		"fr_FR"
 	],
