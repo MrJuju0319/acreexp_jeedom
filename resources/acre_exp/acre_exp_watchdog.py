@@ -208,24 +208,25 @@ class SPCClient(StatusSPCClient):
 
     @classmethod
     def zone_bin(cls, zone) -> int:
+        # Convention: 1 = zone FERMÉE (normal/repos/isolée/inhibée), 0 = zone OUVERTE (alarme/active/trouble).
         if isinstance(zone, dict):
             etat = zone.get("etat")
             if isinstance(etat, int):
                 if etat == 1:
-                    return 1
-                if etat in (0, 2, 3):
                     return 0
-                if etat >= 4:
+                if etat in (0, 2, 3):
                     return 1
+                if etat >= 4:
+                    return 0
             etat_txt = zone.get("etat_txt")
         else:
             etat_txt = zone
 
         s = cls._normalize_state_text(etat_txt)
         if any(x in s for x in ("activ", "alarm", "alarme", "trouble", "défaut", "defaut")):
-            return 1
-        if any(x in s for x in ("normal", "repos", "isol", "inhib")):
             return 0
+        if any(x in s for x in ("normal", "repos", "isol", "inhib")):
+            return 1
         return -1
 
     @classmethod

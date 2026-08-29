@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- **Zones** : inversion de la convention de l'état binaire — `1` = zone **fermée** (normal/repos/isolée/inhibée), `0` = zone **ouverte** (alarme/active/trouble). Modifié dans `zone_bin()` de `resources/acre_exp/acre_exp_watchdog.py`.
+
 ## 0.3.0
 
 - Licence clarifiée en propriétaire / tous droits réservés : revente, redistribution et modification interdites sans accord écrit.
